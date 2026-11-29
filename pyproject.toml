@@ -15,7 +15,7 @@ dependencies = [
     "matplotlib==3.9.2",
 ]
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = ["pytest==8.3.3"]
 
 [tool.setuptools.packages.find]
@@ -24,7 +24,4 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-
-[tool.uv]
-dev-dependencies = ["pytest==8.3.3"]
-
+pythonpath = ["src"]

@@ -6,6 +6,7 @@ import random
 from dataclasses import dataclass
 
 import numpy as np
+import torch
 
 from neural_racing.ai.network import PolicyNetwork, flatten_parameters
 from neural_racing.config import EvolutionConfig
@@ -33,7 +34,10 @@ class Evolution:
     def _random_genome(self) -> np.ndarray:
         model = PolicyNetwork()
         for parameter in model.parameters():
-            parameter.data.normal_(0, 0.55)
+            if parameter.ndim == 2:
+                parameter.data.copy_(torch.as_tensor(self.rng.normal(0, 0.34, parameter.shape), dtype=parameter.dtype))
+            else:
+                parameter.data.copy_(torch.as_tensor(self.rng.normal(0, 0.10, parameter.shape), dtype=parameter.dtype))
         return flatten_parameters(model)
 
     def _select(self, ranked: list[tuple[float, np.ndarray]]) -> np.ndarray:
@@ -45,7 +49,12 @@ class Evolution:
             raise ValueError("Fitness count must match the population")
         ranked = sorted(zip(fitness, self.population), key=lambda item: item[0], reverse=True)
         best_score, current_best = ranked[0]
-        stats = GenerationStats(self.generation, float(best_score), float(np.mean(fitness)), max(distances, default=0.0))
+        stats = GenerationStats(
+            self.generation,
+            float(best_score),
+            float(np.mean(fitness)),
+            max(distances, default=0.0),
+        )
         self.history.append(stats)
         if best_score > self.best_fitness:
             self.best_fitness = float(best_score)
@@ -57,7 +66,12 @@ class Evolution:
             mask = self.rng.random(parent_a.size) < 0.5
             child = np.where(mask, parent_a, parent_b).astype(np.float32)
             mutation_mask = self.rng.random(child.size) < self.config.mutation_rate
-            child[mutation_mask] += self.rng.normal(0, self.config.mutation_strength, int(mutation_mask.sum())).astype(np.float32)
+            mutation_count = int(mutation_mask.sum())
+            child[mutation_mask] += self.rng.normal(
+                0,
+                self.config.mutation_strength,
+                mutation_count,
+            ).astype(np.float32)
             next_population.append(child)
         self.population = next_population
         self.generation += 1

@@ -10,15 +10,35 @@ from neural_racing.config import SensorConfig
 from neural_racing.tracks import Track
 
 
-def cast_sensors(position: tuple[float, float], heading: float, track: Track, config: SensorConfig) -> tuple[np.ndarray, list[tuple[tuple[float, float], tuple[float, float]]]]:
-    values: list[float] = []
-    rays: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    angles = [heading + math.radians(degrees) for degrees in config.angles_degrees]
-    directions = np.asarray([(math.cos(angle), math.sin(angle)) for angle in angles])
-    distances = track.ray_distances(position, directions, config.max_distance)
-    for direction, ray_length in zip(directions, distances):
-        direction = (float(direction[0]), float(direction[1]))
-        ray_length = float(ray_length)
-        values.append(max(0.0, min(1.0, ray_length / config.max_distance)))
-        rays.append((position, (position[0] + direction[0] * ray_length, position[1] + direction[1] * ray_length)))
-    return np.asarray(values, dtype=np.float32), rays
+def cast_sensors(
+    position: tuple[float, float],
+    heading: float,
+    track: Track,
+    config: SensorConfig,
+) -> tuple[np.ndarray, list[tuple[tuple[float, float], tuple[float, float]]]]:
+    values, all_rays = cast_sensors_batch([position], [heading], track, config)
+    return values[0], all_rays[0]
+
+
+def cast_sensors_batch(
+    positions: list[tuple[float, float]],
+    headings: list[float],
+    track: Track,
+    config: SensorConfig,
+    include_rays: bool = True,
+) -> tuple[np.ndarray, list[list[tuple[tuple[float, float], tuple[float, float]]]] | None]:
+    base_angles = np.radians(np.asarray(config.angles_degrees, dtype=np.float64))
+    angles = np.asarray(headings, dtype=np.float64)[:, None] + base_angles[None, :]
+    directions = np.stack((np.cos(angles), np.sin(angles)), axis=-1)
+    distances = track.ray_distances_batch(positions, directions, config.max_distance)
+    values = np.clip(distances / config.max_distance, 0, 1).astype(np.float32)
+    if not include_rays:
+        return values, None
+    all_rays = []
+    for position, car_directions, car_distances in zip(positions, directions, distances):
+        car_rays = []
+        for direction, length in zip(car_directions, car_distances):
+            endpoint = (position[0] + direction[0] * length, position[1] + direction[1] * length)
+            car_rays.append((position, endpoint))
+        all_rays.append(car_rays)
+    return values, all_rays

@@ -42,8 +42,7 @@ def parameter_shapes() -> list[tuple[int, ...]]:
 
 def batched_actions(genomes: Sequence[np.ndarray], observations: np.ndarray) -> np.ndarray:
     """Run one independent PyTorch network per observation in a single batch."""
-    params = [torch.as_tensor(np.stack([genome for genome in genomes]), dtype=torch.float32)[:, :]]
-    flat = params[0]
+    flat = torch.as_tensor(np.stack(genomes), dtype=torch.float32)
     x = torch.as_tensor(observations, dtype=torch.float32).unsqueeze(-1)
     cursor = 0
     sizes = PolicyNetwork.layer_sizes
@@ -53,10 +52,10 @@ def batched_actions(genomes: Sequence[np.ndarray], observations: np.ndarray) -> 
         cursor += weight_size
         biases = flat[:, cursor : cursor + out_features]
         cursor += out_features
-        x = torch.bmm(weights, x).squeeze(-1) + biases
+        x = torch.bmm(weights, x) + biases.unsqueeze(-1)
         if layer_index < 3:
             x = F.relu(x)
-    output = torch.stack((torch.tanh(x[:, 0]), torch.sigmoid(x[:, 1])), dim=-1)
+    output = torch.stack((torch.tanh(x[:, 0, 0]), torch.sigmoid(x[:, 1, 0])), dim=-1)
     return output.detach().cpu().numpy()
 
 

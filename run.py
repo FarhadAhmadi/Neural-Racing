@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import os
 import subprocess
 import sys
@@ -11,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 ENV_DIR = ROOT / ".venv"
+LOCK_FILE = ROOT / "requirements.lock"
+LOCK_MARKER = ENV_DIR / ".neural-racing-lock.sha256"
 
 
 def environment_python() -> Path:
@@ -26,18 +30,63 @@ def in_project_environment() -> bool:
         return False
 
 
+def lock_digest() -> str:
+    return hashlib.sha256(LOCK_FILE.read_bytes()).hexdigest()
+
+
+def environment_ready(python: Path) -> bool:
+    try:
+        if LOCK_MARKER.read_text(encoding="ascii").strip() != lock_digest():
+            return False
+        probe = (
+            "import importlib.util, sys; "
+            "sys.exit(0 if all(importlib.util.find_spec(name) for name in "
+            "('numpy', 'pygame', 'torch', 'matplotlib', 'pytest')) else 1)"
+        )
+        return subprocess.run(
+            [str(python), "-c", probe],
+            cwd=ROOT,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        ).returncode == 0
+    except (OSError, ValueError):
+        return False
+
+
 def bootstrap() -> None:
+    if sys.version_info < (3, 11) or sys.version_info >= (3, 13):
+        raise SystemExit(
+            "Neural Racing requires Python 3.11 or 3.12. "
+            "Run it again with a supported Python interpreter."
+        )
     python = environment_python()
     if not python.exists():
         print("Creating the Neural Racing virtual environment…")
         venv.EnvBuilder(with_pip=True).create(ENV_DIR)
-    if not in_project_environment():
-        print("Installing the pinned project dependencies (first launch only)…")
-        subprocess.check_call(
-            [str(python), "-m", "pip", "install", "--disable-pip-version-check", "-r", str(ROOT / "requirements.txt")],
+    current_environment = in_project_environment()
+    if not current_environment:
+        if not environment_ready(python):
+            print("Installing the pinned project dependencies (first launch only)…")
+            try:
+                subprocess.check_call(
+                    [
+                        str(python), "-m", "pip", "install",
+                        "--quiet", "--disable-pip-version-check", "-r", str(LOCK_FILE),
+                    ],
+                    cwd=ROOT,
+                )
+            except subprocess.CalledProcessError as error:
+                raise SystemExit(
+                    "Dependency installation failed. Check that this computer can reach the Python package index, "
+                    "then run `python run.py` again."
+                ) from error
+            LOCK_MARKER.write_text(lock_digest(), encoding="ascii")
+        result = subprocess.call(
+            [str(python), str(Path(__file__).resolve()), *sys.argv[1:]],
             cwd=ROOT,
         )
-        os.execv(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
+        raise SystemExit(result)
 
 
 def main() -> None:

@@ -10,6 +10,7 @@ from neural_racing.ai.evolution import Evolution, GenerationStats
 from neural_racing.ai.network import batched_actions
 from neural_racing.car import Car
 from neural_racing.config import AppConfig
+from neural_racing.sensors import cast_sensors_batch
 from neural_racing.training.fitness import fitness_score
 from neural_racing.tracks import Track
 
@@ -36,8 +37,31 @@ class Trainer:
         self._spawn_generation()
 
     def _spawn_generation(self) -> None:
-        heading = np.arctan2(self.track.centerline[1][1] - self.track.start[1], self.track.centerline[1][0] - self.track.start[0])
-        self.cars = [Car(self.track.start[0], self.track.start[1], float(heading), self.config.physics) for _ in self.evolution.population]
+        count = len(self.evolution.population)
+        columns = int(np.ceil(np.sqrt(count)))
+        rows = int(np.ceil(count / columns))
+        grid_end = min(self.track.start_progress, max(18.0, self.track.start_progress - 24.0))
+        first_progress = min(grid_end, max(18.0, grid_end - max(rows - 1, 0) * 18.0))
+        progress_step = (grid_end - first_progress) / max(rows - 1, 1)
+        lane_spacing = self.track.width / (columns + 1)
+        self.cars = []
+        for index in range(count):
+            row, column = divmod(index, columns)
+            progress = first_progress + row * progress_step
+            center = self.track.point_at(progress)
+            tangent = self.track.tangent_at(progress)
+            heading = float(np.arctan2(tangent[1], tangent[0]))
+            normal = (-tangent[1], tangent[0])
+            lateral = (column - (columns - 1) / 2) * lane_spacing
+            position = (center[0] + normal[0] * lateral, center[1] + normal[1] * lateral)
+            car = Car(position[0], position[1], heading, self.config.physics)
+            car.progress, _ = self.track.project(position, progress_hint=progress)
+            car.previous_progress = car.progress
+            car.max_progress = car.progress
+            car.initial_progress = car.progress
+            car.checkpoints = int(10 * car.progress / max(self.track.length, 1))
+            car.initial_checkpoints = car.checkpoints
+            self.cars.append(car)
         self.elapsed = 0.0
 
     def set_track(self, track: Track) -> None:
@@ -52,17 +76,36 @@ class Trainer:
         dt = self.config.fixed_dt
         live_indices = [i for i, car in enumerate(self.cars) if not (car.crashed or car.finished)]
         if live_indices:
-            observations = np.stack([self.cars[i].observe(self.track, self.config.sensors) for i in live_indices])
+            live_cars = [self.cars[i] for i in live_indices]
+            observations, _ = cast_sensors_batch(
+                [car.position for car in live_cars],
+                [car.heading for car in live_cars],
+                self.track,
+                self.config.sensors,
+                include_rays=False,
+            )
+            for car, values in zip(live_cars, observations):
+                car.sensor_values = values
+                car.sensor_rays = None
             actions = batched_actions([self.evolution.population[i] for i in live_indices], observations)
-            for index, action in zip(live_indices, actions):
-                self.cars[index].step(float(action[0]), float(action[1]), dt, self.track)
+            for car, action in zip(live_cars, actions):
+                car.integrate(float(action[0]), float(action[1]), dt)
+            projections = self.track.project_population(
+                [car.position for car in live_cars],
+                [car.progress for car in live_cars],
+            )
+            for car, projection in zip(live_cars, projections):
+                car.progress = float(projection[0])
+                car.update_track_state(self.track, float(projection[1]))
         self.elapsed += dt
-        if not live_indices or all(car.crashed or car.finished for car in self.cars) or self.elapsed >= self.config.generation_time_limit:
+        generation_done = not live_indices or all(car.crashed or car.finished for car in self.cars)
+        time_limit_reached = self.elapsed >= self.config.generation_time_limit
+        if generation_done or time_limit_reached:
             self.finish_generation()
 
     def finish_generation(self) -> GenerationStats:
         scores = [fitness_score(car, self.track, self.config.fitness) for car in self.cars]
-        distances = [car.max_progress for car in self.cars]
+        distances = [max(0.0, car.max_progress - car.initial_progress) for car in self.cars]
         self.last_stats = self.evolution.evolve(scores, distances)
         self._spawn_generation()
         return self.last_stats
@@ -75,6 +118,9 @@ class Trainer:
             crashed=sum(c.crashed for c in self.cars),
             finished=sum(c.finished for c in self.cars),
             elapsed=self.elapsed,
-            best_distance=max((c.max_progress for c in self.cars), default=0.0),
+            best_distance=max(
+                (max(0.0, c.max_progress - c.initial_progress) for c in self.cars),
+                default=0.0,
+            ),
             last_stats=self.last_stats,
         )

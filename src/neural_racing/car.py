@@ -22,9 +22,11 @@ class Car:
     finished: bool = False
     progress: float = 0.0
     max_progress: float = 0.0
+    initial_progress: float = 0.0
     steering_effort: float = 0.0
     backward_distance: float = 0.0
     checkpoints: int = 0
+    initial_checkpoints: int = 0
     previous_progress: float = 0.0
     sensor_values: object | None = None
     sensor_rays: object | None = None
@@ -40,6 +42,14 @@ class Car:
     def step(self, steering: float, throttle: float, dt: float, track: Track) -> None:
         if self.crashed or self.finished:
             return
+        self.integrate(steering, throttle, dt)
+        self.progress, lateral_distance = track.project(self.position, progress_hint=self.progress)
+        self.update_track_state(track, lateral_distance)
+
+    def integrate(self, steering: float, throttle: float, dt: float) -> None:
+        """Apply controls and advance physics without querying track geometry."""
+        if self.crashed or self.finished:
+            return
         steering = max(-1.0, min(1.0, float(steering)))
         throttle = max(0.0, min(1.0, float(throttle)))
         self.steering_effort += abs(steering) * dt
@@ -49,7 +59,9 @@ class Car:
         self.heading += steering * self.physics.steering_rate * speed_factor * dt
         self.x += math.cos(self.heading) * self.speed * dt
         self.y += math.sin(self.heading) * self.speed * dt
-        self.progress, _ = track.project(self.position)
+
+    def update_track_state(self, track: Track, lateral_distance: float) -> None:
+        """Update course progress, checkpoints, finish, and wall collision."""
         delta = self.progress - self.previous_progress
         if delta < -0.2:
             self.backward_distance += -delta
@@ -58,5 +70,13 @@ class Car:
         self.previous_progress = self.progress
         if self.progress >= track.length - 15 and math.dist(self.position, track.finish) < track.width * 0.7:
             self.finished = True
-        elif not car_is_on_road(self.position, self.heading, self.physics.car_length, self.physics.car_width, track.road_polygon):
+        elif not car_is_on_road(
+            self.position,
+            self.heading,
+            self.physics.car_length,
+            self.physics.car_width,
+            track,
+            progress_hint=self.progress,
+            center_lateral_distance=lateral_distance,
+        ):
             self.crashed = True

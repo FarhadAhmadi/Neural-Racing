@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
-from neural_racing.geometry import Point, points_in_polygon
+from neural_racing.geometry import Point
+
+if TYPE_CHECKING:
+    from neural_racing.tracks import Track
 
 
 def car_corners(position: Point, heading: float, length: float, width: float) -> list[Point]:
@@ -16,5 +20,25 @@ def car_corners(position: Point, heading: float, length: float, width: float) ->
     ]
 
 
-def car_is_on_road(position: Point, heading: float, length: float, width: float, road_polygon: list[Point]) -> bool:
-    return bool(points_in_polygon(car_corners(position, heading, length, width), road_polygon).all())
+def car_is_on_road(
+    position: Point,
+    heading: float,
+    length: float,
+    width: float,
+    track: "Track",
+    progress_hint: float | None = None,
+    center_lateral_distance: float | None = None,
+) -> bool:
+    """Check the oriented car footprint against its local road corridor."""
+    if center_lateral_distance is None:
+        progress, center_lateral_distance = track.project(position, progress_hint=progress_hint)
+    else:
+        progress = progress_hint or 0.0
+    tangent = track.tangent_at(progress)
+    road_heading = math.atan2(tangent[1], tangent[0])
+    relative_heading = heading - road_heading
+    lateral_extent = (
+        abs(math.sin(relative_heading)) * length / 2
+        + abs(math.cos(relative_heading)) * width / 2
+    )
+    return center_lateral_distance + lateral_extent <= track.width / 2

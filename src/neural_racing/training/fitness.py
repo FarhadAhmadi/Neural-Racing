@@ -6,8 +6,10 @@ from neural_racing.tracks import Track
 
 
 def fitness_score(car: Car, track: Track, config: FitnessConfig) -> float:
-    score = car.max_progress * config.progress_weight
-    score += car.checkpoints * config.checkpoint_reward
+    distance_progress = max(0.0, car.max_progress - car.initial_progress)
+    reached_checkpoints = max(0, car.checkpoints - car.initial_checkpoints)
+    score = distance_progress * config.progress_weight
+    score += reached_checkpoints * config.checkpoint_reward
     score -= car.backward_distance * config.backward_penalty
     score -= car.steering_effort * config.steering_penalty
     if car.crashed:
